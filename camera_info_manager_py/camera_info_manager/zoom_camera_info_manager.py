@@ -69,10 +69,11 @@ class ZoomCameraInfoManager(CameraInfoManager):
     calibrate a zoom camera.
     """
 
-    def __init__(self, min_zoom, max_zoom, cname='camera', url='', namespace=''):
+    def __init__(self, node, min_zoom, max_zoom, cname='camera', url='', namespace=''):
         """
         Construct the manager.
 
+        :param node: rclpy Node used to create the ``set_camera_info`` service and logger.
         :param int min_zoom: The minimum zoom level.
                              The zoom values should linearly affect the focal distance.
         :param int max_zoom: The maximum zoom level.
@@ -84,7 +85,7 @@ class ZoomCameraInfoManager(CameraInfoManager):
                                  If a namespace is specified, the '/' separator required between it
                                  and ``set_camera_info`` will be supplied automatically.
         """
-        CameraInfoManager.__init__(self, cname, url, namespace)
+        CameraInfoManager.__init__(self, node, cname, url, namespace)
 
         self._min_zoom = min_zoom
         self._max_zoom = max_zoom
@@ -114,7 +115,7 @@ class ZoomCameraInfoManager(CameraInfoManager):
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        self.svc.shutdown()
+        self.node.destroy_service(self.svc)
 
 
 class ApproximateZoomCameraInfoManager(ZoomCameraInfoManager):
@@ -144,6 +145,7 @@ class ApproximateZoomCameraInfoManager(ZoomCameraInfoManager):
 
     def __init__(
         self,
+        node,
         min_fov,
         max_fov,
         initial_image_width,
@@ -157,6 +159,7 @@ class ApproximateZoomCameraInfoManager(ZoomCameraInfoManager):
         """
         Construct the manager.
 
+        :param node: rclpy Node used to create the ``set_camera_info`` service and logger.
         :param float min_fov: The minimum horizontal field of view. Corresponds to
             maximum zoom level.
         :param float max_fov: The maximum horizontal field of view. Corresponds to
@@ -174,7 +177,7 @@ class ApproximateZoomCameraInfoManager(ZoomCameraInfoManager):
             If a namespace is specified, the '/' separator required between it and
             ``set_camera_info`` will be supplied automatically.
         """
-        ZoomCameraInfoManager.__init__(self, min_zoom, max_zoom, cname, url, namespace)
+        ZoomCameraInfoManager.__init__(self, node, min_zoom, max_zoom, cname, url, namespace)
 
         self._min_fov = min_fov
         self._max_fov = max_fov
@@ -271,11 +274,13 @@ class InterpolatingZoomCameraInfoManager(ZoomCameraInfoManager):
     """
 
     def __init__(
-        self, calibration_url_template, zoom_levels, cname='camera', url='', namespace=''
+        self, node, calibration_url_template, zoom_levels,
+        cname='camera', url='', namespace=''
     ):
         """
         Construct the manager.
 
+        :param node: rclpy Node used to create the ``set_camera_info`` service and logger.
         :param string calibration_url_template: Template of the URL that contains the
             calibration files. The template string should contain a single '%d'
             substitution, which will be substituted with zoom level.
@@ -290,7 +295,7 @@ class InterpolatingZoomCameraInfoManager(ZoomCameraInfoManager):
             ``set_camera_info`` will be supplied automatically.
         """
         ZoomCameraInfoManager.__init__(
-            self, min(zoom_levels), max(zoom_levels), cname, url, namespace
+            self, node, min(zoom_levels), max(zoom_levels), cname, url, namespace
         )
 
         self._calibration_url_template = calibration_url_template
@@ -299,7 +304,10 @@ class InterpolatingZoomCameraInfoManager(ZoomCameraInfoManager):
         self._camera_infos = None
 
     def _update_camera_info(self):
-        if not self.isCalibrated() or self._camera_infos is None:
+        # Use the per-zoom calibrations as the source of truth: the base
+        # camera_info loaded by the parent may be empty (no top-level URL is
+        # required for InterpolatingZoom).
+        if not self._camera_infos:
             return
 
         if self._zoom in list(self._camera_infos.keys()):
@@ -318,25 +326,25 @@ class InterpolatingZoomCameraInfoManager(ZoomCameraInfoManager):
         # linearly interpolate all the matrices
         self.camera_info = deepcopy(self._camera_infos[closest_lower_zoom])
         self.camera_info.k = [
-            (ratio * low + (1 - ratio) * high)
+            ((1 - ratio) * low + ratio * high)
             for (low, high) in zip(
                 self._camera_infos[closest_lower_zoom].k, self._camera_infos[closest_higher_zoom].k
             )
         ]
         self.camera_info.p = [
-            (ratio * low + (1 - ratio) * high)
+            ((1 - ratio) * low + ratio * high)
             for (low, high) in zip(
                 self._camera_infos[closest_lower_zoom].p, self._camera_infos[closest_higher_zoom].p
             )
         ]
         self.camera_info.r = [
-            (ratio * low + (1 - ratio) * high)
+            ((1 - ratio) * low + ratio * high)
             for (low, high) in zip(
                 self._camera_infos[closest_lower_zoom].r, self._camera_infos[closest_higher_zoom].r
             )
         ]
         self.camera_info.d = [
-            (ratio * low + (1 - ratio) * high)
+            ((1 - ratio) * low + ratio * high)
             for (low, high) in zip(
                 self._camera_infos[closest_lower_zoom].d, self._camera_infos[closest_higher_zoom].d
             )
